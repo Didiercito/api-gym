@@ -14,7 +14,7 @@ module.exports = (sequelize) => {
       type: DataTypes.STRING,
       allowNull: true,
       validate: {
-        isUrl: true, 
+        isUrl: true,
       },
     },
     openTime: {
@@ -27,6 +27,11 @@ module.exports = (sequelize) => {
       allowNull: false,
       defaultValue: '22:00:00',
     },
+    slots: {
+      type: DataTypes.JSON,
+      allowNull: false,
+      defaultValue: [],  
+    }
   }, {
     timestamps: true,
   });
