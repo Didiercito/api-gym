@@ -1,0 +1,778 @@
+Directory structure:
+└── didiercito-api-gym/
+    ├── docker-compose.yml
+    ├── Dockerfile
+    ├── package.json
+    └── src/
+        ├── index.js
+        ├── controllers/
+        │   ├── auth.controller.js
+        │   ├── bookings.controller.js
+        │   └── locations.controller.js
+        ├── db/
+        │   ├── config.js
+        │   └── index.js
+        ├── middleware/
+        │   └── auth.middleware.js
+        ├── models/
+        │   ├── booking.model.js
+        │   ├── location.model.js
+        │   └── user.model.js
+        ├── routes/
+        │   ├── auth.routes.js
+        │   ├── bookings.routes.js
+        │   └── locations.routes.js
+        └── seed/
+            └── gyms.js
+================================================
+FILE: docker-compose.yml
+================================================
+services:
+  api:
+    container_name: gimnasio-api
+    build: .
+    ports:
+      - "3000:3000"
+    volumes:
+      - .:/usr/src/app
+      - /usr/src/app/node_modules
+
+    environment:
+      DB_HOST: db
+      DB_USER: gimnasio_user
+      DB_PASS: gimnasio_pass
+      DB_NAME: gimnasio_db
+      DB_PORT: 3306
+      JWT_SECRET: este-es-mi-secreto-super-secreto-para-jwt-12345
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    container_name: gimnasio-db
+    image: mysql:8.0
+    command: --default-authentication-plugin=mysql_native_password
+    ports:
+      - "3307:3306"
+    environment:
+      MYSQL_DATABASE: gimnasio_db
+      MYSQL_USER: gimnasio_user
+      MYSQL_PASSWORD: gimnasio_pass
+      MYSQL_ROOT_PASSWORD: root_password_123
+    volumes:
+      - gimnasio-mysql-data:/var/lib/mysql
+    restart: always
+    healthcheck:
+      test: ["CMD", "mysqladmin" ,"ping", "-h", "127.0.0.1", "--protocol=tcp"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  gimnasio-mysql-data:
+
+
+================================================
+FILE: Dockerfile
+================================================
+FROM node:18-alpine
+
+WORKDIR /usr/src/app
+
+COPY package*.json ./
+
+RUN npm install
+
+COPY . .
+
+EXPOSE 3000
+
+CMD [ "npm", "run", "dev" ]
+
+
+
+================================================
+FILE: package.json
+================================================
+{
+  "name": "api-gimnasio",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "nodemon src/index.js",
+    "db:seed": "node src/seed/gyms.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "express": "^5.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "lowdb": "^7.0.1",
+    "mysql2": "^3.15.3",
+    "sequelize": "^6.37.7"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.10"
+  }
+}
+
+
+
+================================================
+FILE: src/index.js
+================================================
+require('dotenv').config();
+
+const express = require('express');
+const cors = require('cors');
+const db = require('./db'); 
+
+const authRoutes = require('./routes/auth.routes');
+const locationRoutes = require('./routes/locations.routes');
+const bookingRoutes = require('./routes/bookings.routes');
+const seedDatabase = require('./seed/gyms'); 
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(cors());
+app.use(express.json()); 
+
+app.use('/api/auth', authRoutes);
+app.use('/api/locations', locationRoutes);
+app.use('/api/bookings', bookingRoutes);
+
+app.get('/', (_req, res) => {
+  res.send('API de Gimnasio funcionando correctamente!');
+});
+
+const startServer = async () => {
+  try {
+    await db.sequelize.authenticate();
+    console.log('Conexión a la base de datos MySQL establecida correctamente.');
+
+    await db.sequelize.sync({ alter: true }); 
+    console.log('Modelos sincronizados con la base de datos.');
+
+    await seedDatabase();
+
+    app.listen(PORT, () => {
+      console.log(`Servidor corriendo en http://localhost:${PORT}`);
+    });
+  } catch (error) {
+    console.error('No se pudo conectar a la base de datos:', error);
+  }
+};
+
+startServer();
+
+
+================================================
+FILE: src/controllers/auth.controller.js
+================================================
+const { User } = require('../db'); 
+const jwt = require('jsonwebtoken');
+
+const generateToken = (id) => {
+  return jwt.sign({ id }, process.env.JWT_SECRET, {
+    expiresIn: '1d', 
+  });
+};
+
+const register = async (req, res) => {
+  const { name, email, password } = req.body;
+
+  if (!name || !email || !password) {
+    return res.status(400).json({ message: 'Por favor, complete todos los campos.' });
+  }
+
+  try {
+    const existingUser = await User.findOne({ where: { email } });
+    if (existingUser) {
+      return res.status(400).json({ message: 'El correo electrónico ya está registrado.' });
+    }
+
+    const user = await User.create({
+      name,
+      email,
+      password,
+    });
+
+    const token = generateToken(user.id);
+    const userJson = user.toJSON();
+    delete userJson.password; 
+
+    res.status(201).json({
+      user: userJson,
+      token,
+    });
+
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Error en el servidor al registrar el usuario.' });
+  }
+};
+
+
+const login = async (req, res) => {
+  const { email, password } = req.body;
+
+  if (!email || !password) {
+    return res.status(400).json({ message: 'Por favor, complete todos los campos.' });
+  }
+
+  try {
+    const user = await User.findOne({ where: { email } });
+
+    if (!user) {
+      return res.status(401).json({ message: 'Credenciales inválidas.' }); 
+    }
+
+    const isMatch = await user.comparePassword(password);
+
+    if (!isMatch) {
+      return res.status(401).json({ message: 'Credenciales inválidas.' });
+    }
+
+    const token = generateToken(user.id);
+    const userJson = user.toJSON();
+    delete userJson.password;
+
+    res.status(200).json({
+      user: userJson,
+      token,
+    });
+
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Error en el servidor al iniciar sesión.' });
+  }
+};
+
+module.exports = {
+  register,
+  login,
+};
+
+
+
+================================================
+FILE: src/controllers/bookings.controller.js
+================================================
+const { Booking, Location, User } = require('../db');
+
+const getMyBookings = async (req, res) => {
+  const userId = req.user.id;
+
+  try {
+    const bookings = await Booking.findAll({
+      where: { userId: userId },
+      include: {
+        model: Location,
+        attributes: ['name', 'imageUrl'], 
+      },
+      attributes: ['id', 'date', 'slotTime'], 
+      order: [['date', 'ASC']], 
+    });
+
+    const formattedBookings = bookings.map(b => ({
+      id: b.id,
+      date: b.date,
+      slotTime: b.slotTime,
+      locationName: b.Location.name,
+      locationImageUrl: b.Location.imageUrl,
+    }));
+
+    res.status(200).json(formattedBookings);
+
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Error al obtener las reservas.' });
+  }
+};
+
+
+const createBooking = async (req, res) => {
+  const userId = req.user.id;
+  const { locationId, date, slotTime } = req.body;
+
+  if (!locationId || !date || !slotTime) {
+    return res.status(400).json({ message: 'Faltan datos para la reserva.' });
+  }
+
+  try {
+    const newBooking = await Booking.create({
+      userId,
+      locationId,
+      date,
+      slotTime,
+    });
+
+    res.status(201).json(newBooking);
+
+  } catch (error) {
+    if (error.name === 'SequelizeUniqueConstraintError') {
+      return res.status(409).json({ message: 'Este horario ya está reservado.' }); 
+    }
+    
+    if (error.name === 'SequelizeForeignKeyConstraintError') {
+      return res.status(404).json({ message: 'La locación especificada no existe.' });
+    }
+
+    console.error(error);
+    res.status(500).json({ message: 'Error al crear la reserva.' });
+  }
+};
+
+module.exports = {
+  getMyBookings,
+  createBooking,
+};
+
+
+
+================================================
+FILE: src/controllers/locations.controller.js
+================================================
+const { Location, Booking } = require('../db');
+const { Op } = require('sequelize');
+
+
+const getAllLocations = async (req, res) => {
+  try {
+    const locations = await Location.findAll({
+      attributes: ['id', 'name', 'description', 'imageUrl'], 
+    });
+    res.status(200).json(locations);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Error al obtener las locaciones.' });
+  }
+};
+
+const getLocationById = async (req, res) => {
+  try {
+    const location = await Location.findByPk(req.params.id);
+
+    if (!location) {
+      return res.status(404).json({ message: 'Locación no encontrada.' });
+    }
+
+    res.status(200).json(location);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Error al obtener la locación.' });
+  }
+};
+
+const generateHourlySlots = (openTime, closeTime) => {
+  const slots = [];
+  let startHour = parseInt(openTime.split(':')[0], 10);
+  const endHour = parseInt(closeTime.split(':')[0], 10);
+
+  for (let hour = startHour; hour < endHour; hour++) {
+    const nextHour = hour + 1;
+    const slotTime = `${String(hour).padStart(2, '0')}:00 - ${String(nextHour).padStart(2, '0')}:00`;
+    slots.push(slotTime);
+  }
+  return slots;
+};
+
+
+const getLocationSlots = async (req, res) => {
+  const { id } = req.params;
+  const { date } = req.query; 
+
+  if (!date) {
+    return res.status(400).json({ message: 'Se requiere una fecha (YYYY-MM-DD).' });
+  }
+
+  try {
+    const location = await Location.findByPk(id);
+    if (!location) {
+      return res.status(404).json({ message: 'Locación no encontrada.' });
+    }
+
+    const bookings = await Booking.findAll({
+      where: {
+        locationId: id,
+        date: date,
+      },
+      attributes: ['slotTime'], 
+    });
+
+    const bookedSlots = new Set(bookings.map(b => b.slotTime));
+
+    const allPossibleSlots = generateHourlySlots(location.openTime, location.closeTime);
+
+    const availableSlots = allPossibleSlots.map(slotTime => ({
+      time: slotTime,
+      available: !bookedSlots.has(slotTime), 
+    }));
+
+    res.status(200).json(availableSlots);
+
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Error al obtener los horarios.' });
+  }
+};
+
+
+module.exports = {
+  getAllLocations,
+  getLocationById,
+  getLocationSlots,
+};
+
+
+
+================================================
+FILE: src/db/config.js
+================================================
+require('dotenv').config();
+
+module.exports = {
+    database: {
+        host: process.env.DB_HOST || 'localhost',
+        user: process.env.DB_USER || 'root',
+        password: process.env.DB_PASS || 'password', 
+        name: process.env.DB_NAME || 'gimnasio_db',
+        port: process.env.DB_PORT || 3306,
+        dialect: 'mysql', 
+        
+        dialectOptions: {
+            ssl: {
+                rejectUnauthorized: false, 
+            }
+        },
+        pool: {
+            max: 5,
+            min: 0,
+            acquire: 30000,
+            idle: 10000
+        }
+    },
+    jwt: {
+        secret: process.env.JWT_SECRET || 'mi-secreto-por-defecto'
+    }
+};
+
+
+================================================
+FILE: src/db/index.js
+================================================
+const { Sequelize, DataTypes } = require('sequelize');
+const config = require('./config'); 
+
+const DB_HOST = config.database.host;
+const DB_USER = config.database.user;
+const DB_PASS = config.database.password;
+const DB_NAME = config.database.name;
+
+const sequelize = new Sequelize(DB_NAME, DB_USER, DB_PASS, {
+    host: DB_HOST,
+    port: config.database.port, 
+    dialect: config.database.dialect, 
+    logging: false, 
+    pool: config.database.pool,
+    dialectOptions: config.database.dialectOptions,
+});
+
+const db = {};
+
+db.Sequelize = Sequelize; 
+db.sequelize = sequelize; 
+
+db.User = require('../models/user.model.js')(sequelize, DataTypes);
+db.Location = require('../models/location.model.js')(sequelize, DataTypes);
+db.Booking = require('../models/booking.model.js')(sequelize, DataTypes);
+
+db.User.hasMany(db.Booking, { foreignKey: 'userId' });
+db.Booking.belongsTo(db.User, { foreignKey: 'userId' });
+
+db.Location.hasMany(db.Booking, { foreignKey: 'locationId' });
+db.Booking.belongsTo(db.Location, { foreignKey: 'locationId' });
+
+module.exports = db;
+
+
+================================================
+FILE: src/middleware/auth.middleware.js
+================================================
+const jwt = require('jsonwebtoken');
+const { User } = require('../db');
+
+const protect = async (req, res, next) => {
+  let token;
+
+  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
+    try {
+      token = req.headers.authorization.split(' ')[1];
+
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+      req.user = await User.findByPk(decoded.id, {
+        attributes: { exclude: ['password'] },
+      });
+
+      if (!req.user) {
+        return res.status(401).json({ message: 'No autorizado, usuario no encontrado.' });
+      }
+
+      next();
+
+    } catch (error) {
+      console.error(error);
+      res.status(401).json({ message: 'No autorizado, token inválido.' });
+    }
+  }
+
+  if (!token) {
+    res.status(401).json({ message: 'No autorizado, no se proporcionó un token.' });
+  }
+};
+
+module.exports = { protect };
+
+
+
+================================================
+FILE: src/models/booking.model.js
+================================================
+const { DataTypes } = require('sequelize');
+
+module.exports = (sequelize) => {
+  const Booking = sequelize.define('Booking', {
+    date: {
+      type: DataTypes.DATEONLY, 
+      allowNull: false,
+    },
+    slotTime: {
+      type: DataTypes.STRING, 
+      allowNull: false,
+    },
+  }, {
+    timestamps: true,
+    indexes: [
+      {
+        unique: true,
+        fields: ['locationId', 'date', 'slotTime'],
+      },
+      {
+        fields: ['userId'],
+      }
+    ]
+  });
+
+  return Booking;
+};
+
+
+
+================================================
+FILE: src/models/location.model.js
+================================================
+const { DataTypes } = require('sequelize');
+
+module.exports = (sequelize) => {
+  const Location = sequelize.define('Location', {
+    name: {
+      type: DataTypes.STRING,
+      allowNull: false,
+    },
+    description: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    imageUrl: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      validate: {
+        isUrl: true, 
+      },
+    },
+    openTime: {
+      type: DataTypes.TIME,
+      allowNull: false,
+      defaultValue: '08:00:00',
+    },
+    closeTime: {
+      type: DataTypes.TIME,
+      allowNull: false,
+      defaultValue: '22:00:00',
+    },
+  }, {
+    timestamps: true,
+  });
+
+  return Location;
+};
+
+
+
+================================================
+FILE: src/models/user.model.js
+================================================
+const { DataTypes } = require('sequelize');
+const bcrypt = require('bcryptjs');
+
+module.exports = (sequelize) => {
+  const User = sequelize.define('User', {
+    name: {
+      type: DataTypes.STRING,
+      allowNull: false, 
+    },
+    email: {
+      type: DataTypes.STRING,
+      allowNull: false,
+      unique: true, 
+      validate: {
+        isEmail: true, 
+      },
+    },
+    password: {
+      type: DataTypes.STRING,
+      allowNull: false,
+    },
+  }, {
+    timestamps: true, 
+    hooks: {
+      beforeCreate: async (user) => {
+        if (user.password) {
+          const salt = await bcrypt.genSalt(10);
+          user.password = await bcrypt.hash(user.password, salt);
+        }
+      },
+    },
+  });
+
+  User.prototype.comparePassword = function (candidatePassword) {
+    return bcrypt.compare(candidatePassword, this.password);
+  };
+
+  return User;
+};
+
+
+
+================================================
+FILE: src/routes/auth.routes.js
+================================================
+const express = require('express');
+const router = express.Router();
+const { register, login } = require('../controllers/auth.controller');
+
+router.post('/register', register);
+
+router.post('/login', login);
+
+module.exports = router;
+
+
+
+================================================
+FILE: src/routes/bookings.routes.js
+================================================
+const express = require('express');
+const router = express.Router();
+const { 
+  getMyBookings, 
+  createBooking 
+} = require('../controllers/bookings.controller');
+const { protect } = require('../middleware/auth.middleware');
+
+router.use(protect);
+
+router.get('/my-bookings', getMyBookings);
+
+router.post('/', createBooking);
+
+module.exports = router;
+
+
+
+================================================
+FILE: src/routes/locations.routes.js
+================================================
+const express = require('express');
+const router = express.Router();
+const { 
+  getAllLocations, 
+  getLocationById, 
+  getLocationSlots 
+} = require('../controllers/locations.controller');
+const { protect } = require('../middleware/auth.middleware');
+
+router.use(protect);
+
+router.get('/', getAllLocations);
+
+router.get('/:id', getLocationById);
+
+router.get('/:id/slots', getLocationSlots);
+
+module.exports = router;
+
+
+
+================================================
+FILE: src/seed/gyms.js
+================================================
+const { Location } = require('../db'); // Asegúrate de que esta ruta sea correcta
+const locationsData = [
+  {
+    name: "Gym Center - Centro",
+    description: "El gimnasio más completo en el corazón de la ciudad. Equipos de última generación y clases de spinning.",
+    imageUrl: "https://www.equipamientointegraldeoficinas.com/wp-content/uploads/imagen-ficha-caso-de-exito-saisa-estudio.jpg",
+    openTime: "06:00:00",
+    closeTime: "22:00:00"
+  },
+  {
+    name: "FitZone - Norte",
+    description: "Amplio espacio para crossfit y levantamiento de pesas. Contamos con entrenadores personales.",
+    imageUrl: "https://sportsolutions.com.mx/wp-content/uploads/2021/01/como-renovar-gimnasio-residencial-despues.jpg",
+    openTime: "07:00:00",
+    closeTime: "23:00:00"
+  },
+  {
+    name: "Salas de Estudio 'El Silencio'",
+    description: "Ambiente climatizado, internet de alta velocidad y cubículos privados. Ideal para concentrarte.",
+    imageUrl: "https://sportsolutions.com.mx/wp-content/uploads/2021/03/gimnasio-residencial-2.png",
+    openTime: "08:00:00",
+    closeTime: "20:00:00"
+  },
+  {
+    name: "Powerhouse Gym - Sur",
+    description: "Enfocado en powerlifting y culturismo. Las mejores máquinas de peso libre.",
+    imageUrl: "https://amroestudiantes.es/wp-content/uploads/2022/07/gym-valencia-amro.jpg",
+    openTime: "05:00:00",
+    closeTime: "23:00:00"
+  }
+];
+
+const seedDatabase = async () => {
+  try {
+    const existing = await Location.findOne();
+    if (existing) {
+      console.log('Seed ya ejecutado. La tabla tiene datos.');
+      return;
+    }
+
+    console.log('-> Insertando datos de locaciones...');
+    await Location.bulkCreate(locationsData);
+    console.log('-> ¡Seed de locaciones completado exitosamente!');
+  } catch (error) {
+    console.error('❌ Error durante el seed:', error);
+  }
+};
+
+module.exports = seedDatabase;
