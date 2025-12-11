@@ -7,9 +7,7 @@ services:
     volumes:
       - .:/usr/src/app
       - /usr/src/app/node_modules
-    # --- ¡CORRECCIÓN 1! ---
-    # Variables de entorno puestas directamente (hardcoded) como solicitaste.
-    # Eliminamos 'env_file'.
+
     environment:
       DB_HOST: db
       DB_USER: gimnasio_user
@@ -17,7 +15,6 @@ services:
       DB_NAME: gimnasio_db
       DB_PORT: 3306
       JWT_SECRET: este-es-mi-secreto-super-secreto-para-jwt-12345
-    # La API espera a que el 'healthcheck' de la DB sea exitoso
     depends_on:
       db:
         condition: service_healthy
@@ -26,12 +23,8 @@ services:
   db:
     container_name: gimnasio-db
     image: mysql:8.0
-    # --- ¡CORRECCIÓN 2! ---
-    # Forzamos el plugin de autenticación antiguo para máxima compatibilidad
-    # con el driver y el healthcheck.
     command: --default-authentication-plugin=mysql_native_password
     ports:
-      # Mapea el 3306 del contenedor al 3307 de tu máquina (Host)
       - "3307:3306"
     environment:
       MYSQL_DATABASE: gimnasio_db
@@ -41,9 +34,6 @@ services:
     volumes:
       - gimnasio-mysql-data:/var/lib/mysql
     restart: always
-    # --- ¡CORRECCIÓN 3! ---
-    # Usamos un healthcheck más simple y robusto que SÍ funciona con MySQL 8.
-    # Simplemente comprueba si el servidor responde al ping TCP.
     healthcheck:
       test: ["CMD", "mysqladmin" ,"ping", "-h", "127.0.0.1", "--protocol=tcp"]
       interval: 5s
@@ -52,4 +42,3 @@ services:
 
 volumes:
   gimnasio-mysql-data:
-
